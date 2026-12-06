@@ -440,24 +440,6 @@ class VolatilityFetcher(YFinanceIntradayFetcher):
 
     # ------------------------------------------------------------- helpers
 
-    def _first_stored(self, dataset: str, column: str, symbols: list[str]) -> dict[str, date]:
-        """Earliest stored date per symbol; absent symbols are simply missing."""
-        if not symbols:
-            return {}
-        from tickerlake.storage.query import LakeQuery
-
-        try:
-            with LakeQuery(self.paths.root) as q:
-                rows = q.sql(
-                    f"SELECT symbol, MIN({column}) AS first FROM {dataset} "
-                    f"WHERE symbol IN ({','.join('?' * len(symbols))}) GROUP BY symbol",
-                    list(symbols),
-                )
-        except Exception as exc:
-            self.log.debug("no stored %s yet: %s", dataset, exc)
-            return {}
-        return {str(r.symbol): as_date(r.first) for r in rows.itertuples() if as_date(r.first)}
-
     def _stored_expirations(self) -> set[date]:
         path = self.paths.vix_futures_file()
         if not path.exists():

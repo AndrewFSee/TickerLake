@@ -189,6 +189,17 @@ intraday:
   # Pre/post-market bars are thin and frequently erroneous, but they are also
   # where overnight-gap signals live.
   include_prepost: false
+  # A short list fetched again WITH pre/post bars (rows merge on symbol +
+  # datetime). Nasdaq / NYSE Arca trade 23/5 from 2026-12-06 (overnight session
+  # 21:00-04:00 ET, Sunday to Thursday nights). CME futures already trade ~23/5
+  # and carry the index's overnight price discovery; stored under Yahoo's names
+  # (ES=F), which cannot collide with a ticker. Kept short: these sessions are
+  # thin, and the whole membership with pre/post would roughly double the rows.
+  extended_hours:
+    symbols: [SPY, QQQ, IWM, AAPL, MSFT, NVDA, AMZN, GOOGL, META, AVGO, TSLA]
+    futures: ["ES=F", "NQ=F", "ZN=F"]   # S&P 500, Nasdaq-100, 10-year note
+    lookback_days: 7      # each run; Yahoo's 1m request limit
+    backfill_days: 29     # first run: the ~30 days Yahoo keeps
 
 options:
   enabled: true
