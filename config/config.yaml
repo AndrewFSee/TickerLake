@@ -664,8 +664,6 @@ pipeline:
     - prediction_markets
     - intraday
     - volatility
-    - options
-    - options_analytics
     - sec_edgar
     - fred
     - factors
@@ -679,6 +677,10 @@ pipeline:
     - gdelt
     - marketaux
     - finnhub
+    # options last: ~75 min that nothing above needs, so the stages the hub's 18:15
+    # refresh reads finish first. options_analytics then also sees today's FRED rates.
+    - options
+    - options_analytics
   # A stage failing does not stop later stages; it is recorded in the run summary.
   continue_on_stage_failure: true
   # Per-stage wall-clock cap. null = no cap.
