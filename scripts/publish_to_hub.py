@@ -11,7 +11,10 @@ Tables written to ``<HUB_DATA_DIR>/revisions/``, by GICS sector of current S&P 5
                         (upgrades, downgrades, target raises/cuts) over the last 30 days
 * ``revisions_history`` the same revision readings for every stored snapshot date
 * ``revisions_names``   each member's revisions, for the hub's drill-down
-* ``summary``           (JSON) snapshot date and coverage
+* ``forward``           per snapshot: bottom-up forward (next 12 months) P/E and EPS of the index and
+                        the cap-weighted 30/90-day revision (``tickerlake.analytics.forward_eps``; share
+                        counts from the hub's ``market/market_caps``, index level from ``^GSPC``)
+* ``summary``           (JSON) snapshot date and coverage, latest forward reading
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+from tickerlake.analytics import forward_eps as FWD  # noqa: E402
 from tickerlake.storage.query import LakeQuery  # noqa: E402
 
 try:
@@ -82,6 +86,42 @@ def rating_actions(ratings: pd.DataFrame, sectors: pd.Series, end: pd.Timestamp)
     return flags.groupby("gics_sector").sum().astype(int)
 
 
+def index_forward(q: LakeQuery, est: pd.DataFrame, members: pd.DataFrame) -> pd.DataFrame | None:
+    """Forward P/E and EPS of the index per snapshot; None without the hub's market caps."""
+    try:
+        caps_f = store.load_frame("market", "market_caps")
+    except Exception:  # noqa: BLE001 - optional input
+        caps_f = None
+    if caps_f is None or caps_f.empty:
+        log("  forward EPS skipped: no market/market_caps in the hub yet (the market job writes it)")
+        return None
+    syms = members["symbol"].tolist()
+    hub = [s.replace(".", "-") for s in syms]  # the hub uses Yahoo's BRK-B for the lake's BRK.B
+    fetched = pd.to_datetime(caps_f["fetched"], utc=True).dt.tz_convert("America/New_York")
+    start = min(est["snapshot_date"].min(), fetched.min().tz_localize(None)) - pd.Timedelta(days=10)
+    px = q.sql("SELECT symbol, date, close, stock_splits FROM ohlcv "
+               "WHERE date >= ? AND list_contains(?, symbol)", [start.date(), syms + ["^GSPC"]])
+    px["date"] = pd.to_datetime(px["date"])
+    closes = px.pivot_table(index="date", columns="symbol", values="close", aggfunc="last").sort_index()
+    splits = (px.loc[px["stock_splits"].fillna(0).gt(0), ["symbol", "date", "stock_splits"]]
+              .rename(columns={"stock_splits": "ratio"}))
+    # share count = cap / close of the session the cap was fetched after
+    cap = pd.Series(caps_f["market_cap"].reindex(hub).to_numpy(), index=syms)
+    day = pd.Series(fetched.dt.tz_localize(None).dt.normalize().reindex(hub).to_numpy(), index=syms)
+    price = {}
+    for s in syms:
+        if s in closes and pd.notna(day[s]):
+            seen = closes[s].loc[:day[s]].dropna()
+            if len(seen):
+                price[s] = seen.iloc[-1]
+    shares = FWD.company_shares(cap, pd.Series(price, dtype=float), members.set_index("symbol")["cik"])
+    ntm = FWD.member_ntm(est, splits)
+    level = closes["^GSPC"].dropna() if "^GSPC" in closes else None
+    if level is None:
+        log("  forward EPS in index points skipped: no ^GSPC in ohlcv yet (the volatility stage adds it)")
+    return FWD.index_forward(ntm, closes.drop(columns="^GSPC", errors="ignore"), shares, level)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true", help="accepted for the hub; this script never fetches")
@@ -92,12 +132,13 @@ def main() -> int:
     if not est_path.exists():
         sys.exit("No analyst estimates in the lake yet: run `tickerlake run --stages analyst` first.")
     with LakeQuery(DATA) as q:
-        members = q.sql("SELECT symbol, gics_sector, company_name FROM membership_pit "
+        members = q.sql("SELECT symbol, gics_sector, company_name, cik FROM membership_pit "
                         "WHERE index_name = 'SP500' AND is_current")
         est = q.sql("SELECT * FROM read_parquet(?)", [str(est_path)])
         ratings = q.sql("SELECT * FROM read_parquet(?)", [str(rat_path)]) if rat_path.exists() else None
+        est["snapshot_date"] = pd.to_datetime(est["snapshot_date"])
+        fwd = index_forward(q, est[est["symbol"].isin(members["symbol"])], members)
     sectors = members.set_index("symbol")["gics_sector"]
-    est["snapshot_date"] = pd.to_datetime(est["snapshot_date"])
 
     rev = member_revisions(est[est["symbol"].isin(sectors.index)])
     rev["gics_sector"] = rev["symbol"].map(sectors)
@@ -115,12 +156,18 @@ def main() -> int:
     store.save_frame(MODULE, "sector_revisions", latest.reset_index())
     store.save_frame(MODULE, "revisions_history", history)
     store.save_frame(MODULE, "revisions_names", names.reset_index(drop=True))
+    forward = None
+    if fwd is not None and not fwd.empty:
+        store.save_frame(MODULE, "forward", fwd)
+        forward = {k: (None if pd.isna(v) else v.strftime("%Y-%m-%d") if hasattr(v, "strftime") else float(v))
+                   for k, v in fwd.iloc[-1].items()}
     store.save_json(MODULE, "summary", {
         "snapshot_date": latest_date.strftime("%Y-%m-%d"),
         "snapshots": int(rev["snapshot_date"].nunique()),
         "first_snapshot": rev["snapshot_date"].min().strftime("%Y-%m-%d"),
         "members": int(len(sectors)), "covered": int(names["symbol"].nunique()),
         "action_days": ACTION_DAYS,
+        "forward": forward,
     })
     log(f"Published revisions for {names['symbol'].nunique()} of {len(sectors)} members "
         f"({latest_date:%Y-%m-%d}, {rev['snapshot_date'].nunique()} snapshot(s)).")

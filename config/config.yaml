@@ -425,8 +425,11 @@ volatility:
   # Not CBOE's; Yahoo is the only free source.
   yahoo_indices:
     MOVE:  "ICE BofA MOVE - Treasury implied volatility"
+    # Not a volatility index: the S&P 500 level, for the hub's forward EPS in index points
+    # (scripts/publish_to_hub.py). Kept here because this is the stage that stores ^ indices.
+    GSPC:  "S&P 500 index level"
   # Published once a day: a 1-minute feed would be one bar. Daily only.
-  daily_only: [SKEW, MOVE]
+  daily_only: [SKEW, MOVE, GSPC]
 
   # Daily: the full history on a symbol's first run, then only recent days.
   daily_lookback_days: 10
